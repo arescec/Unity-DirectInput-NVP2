@@ -124,6 +124,9 @@ namespace DirectInputManager
 #pragma warning restore IDE0052 // Remove unread private members
 #pragma warning restore IDE0079 // Remove unnecessary suppression
 
+        // Routes debug messages to DirectInputLogger at runtime (Windows only). Read by external samples, so kept public and platform-agnostic.
+        public static bool showLogsRuntime;
+
 
         //////////////////////////////////////////////////////////////
         // Cross Platform "Macros" - Allows lib to work in Visual Studio & Unity
@@ -132,7 +135,6 @@ namespace DirectInputManager
         private static uint ClampAgnostic(uint value, uint min, uint max) => (uint)Mathf.Clamp(value, min, max);
         private static int ClampAgnostic(int value, int min, int max) => Mathf.Clamp(value, min, max);
 
-        internal static bool showLogsRuntime;
         private static void DebugLog(string message)
         {
             // Send to console too
@@ -156,6 +158,10 @@ namespace DirectInputManager
         private static bool _isInitialized = false;               // is DIManager ready
         private static DeviceInfo[] _devices = Array.Empty<DeviceInfo>(); // Hold data for devices plugged in
         private static readonly Dictionary<string, ActiveDeviceInfo> _activeDevices = new Dictionary<string, ActiveDeviceInfo>(); // Hold data for devices actively attached
+        private static readonly object ExternalFfbOwnershipLock = new object();
+        private static readonly Dictionary<string, int> ExternalFfbWriterCounts = new Dictionary<string, int>();
+        private static readonly HashSet<string> DeferredEffectStops = new HashSet<string>();
+        private static readonly HashSet<string> DeferredDeviceDestroys = new HashSet<string>();
 
         //////////////////////////////////////////////////////////////
         // Public Variables
@@ -163,6 +169,81 @@ namespace DirectInputManager
         public static bool IsInitialized { get => _isInitialized; }
         public static DeviceInfo[] Devices { get => _devices; }
         public static Dictionary<string, ActiveDeviceInfo> ActiveDevices { get => _activeDevices; }
+
+        /// <summary>
+        /// Lease used by an external force-feedback writer. Destructive native calls for the same
+        /// device are deferred until the last lease is released.
+        /// </summary>
+        public sealed class ExternalFfbWriterLease : IDisposable
+        {
+            private string _guidInstance;
+
+            internal ExternalFfbWriterLease(string guidInstance)
+            {
+                _guidInstance = guidInstance;
+            }
+
+            public void Dispose()
+            {
+                string guidInstance = Interlocked.Exchange(ref _guidInstance, null);
+                if (string.IsNullOrEmpty(guidInstance)) return;
+                lock (ExternalFfbOwnershipLock)
+                {
+                    if (!ExternalFfbWriterCounts.TryGetValue(guidInstance, out int count)) return;
+                    if (count > 1) ExternalFfbWriterCounts[guidInstance] = count - 1;
+                    else ExternalFfbWriterCounts.Remove(guidInstance);
+                }
+            }
+        }
+
+        public static ExternalFfbWriterLease AcquireExternalFfbWriter(string guidInstance)
+        {
+            if (string.IsNullOrEmpty(guidInstance))
+                throw new ArgumentException("A device GUID is required.", nameof(guidInstance));
+
+            lock (ExternalFfbOwnershipLock)
+            {
+                if (DeferredEffectStops.Contains(guidInstance) || DeferredDeviceDestroys.Contains(guidInstance))
+                    return null;
+                ExternalFfbWriterCounts.TryGetValue(guidInstance, out int count);
+                ExternalFfbWriterCounts[guidInstance] = count + 1;
+            }
+            return new ExternalFfbWriterLease(guidInstance);
+        }
+
+        public static bool HasExternalFfbWriter(string guidInstance)
+        {
+            lock (ExternalFfbOwnershipLock)
+            {
+                return !string.IsNullOrEmpty(guidInstance) &&
+                       ExternalFfbWriterCounts.TryGetValue(guidInstance, out int count) && count > 0;
+            }
+        }
+
+        /// <summary>
+        /// Completes deferred teardown whose external writer has exited. Call from the main thread.
+        /// </summary>
+        public static void DrainDeferredFfbTeardown()
+        {
+            lock (ExternalFfbOwnershipLock)
+            {
+                foreach (string guidInstance in DeferredDeviceDestroys.ToArray())
+                {
+                    if (ExternalFfbWriterCounts.ContainsKey(guidInstance)) continue;
+                    DeferredDeviceDestroys.Remove(guidInstance);
+                    DeferredEffectStops.Remove(guidInstance);
+                    StopAllFfbEffectsNow(guidInstance);
+                    DestroyNow(guidInstance);
+                }
+
+                foreach (string guidInstance in DeferredEffectStops.ToArray())
+                {
+                    if (ExternalFfbWriterCounts.ContainsKey(guidInstance)) continue;
+                    DeferredEffectStops.Remove(guidInstance);
+                    StopAllFfbEffectsNow(guidInstance);
+                }
+            }
+        }
 
         //////////////////////////////////////////////////////////////
         // Methods
@@ -261,6 +342,22 @@ namespace DirectInputManager
         /// True upon sucessful destruction or device already didn't exist
         /// </returns>
         public static bool Destroy(string guidInstance)
+        {
+            lock (ExternalFfbOwnershipLock)
+            {
+                if (ExternalFfbWriterCounts.TryGetValue(guidInstance, out int count) && count > 0)
+                {
+                    DeferredEffectStops.Add(guidInstance);
+                    DeferredDeviceDestroys.Add(guidInstance);
+                    return true;
+                }
+                DeferredEffectStops.Remove(guidInstance);
+                DeferredDeviceDestroys.Remove(guidInstance);
+                return DestroyNow(guidInstance);
+            }
+        }
+
+        private static bool DestroyNow(string guidInstance)
         {
             if (!_activeDevices.ContainsKey(guidInstance)) { return true; } // We don't think we're attached to that device, consider it removed
             int hresult = Native.DestroyDevice(guidInstance);
@@ -435,6 +532,20 @@ namespace DirectInputManager
         /// True if effects stopped successfully
         /// </returns>
         public static bool StopAllFFBEffects(string guidInstance)
+        {
+            lock (ExternalFfbOwnershipLock)
+            {
+                if (ExternalFfbWriterCounts.TryGetValue(guidInstance, out int count) && count > 0)
+                {
+                    DeferredEffectStops.Add(guidInstance);
+                    return true;
+                }
+                DeferredEffectStops.Remove(guidInstance);
+                return StopAllFfbEffectsNow(guidInstance);
+            }
+        }
+
+        private static bool StopAllFfbEffectsNow(string guidInstance)
         {
             int hresult = Native.StopAllFFBEffects(guidInstance);
             if (hresult != 0) { DebugLog($"StopAllFFBEffects Failed: 0x{hresult:x} {WinErrors.GetSystemMessage(hresult)}"); return false; }
@@ -725,8 +836,9 @@ namespace DirectInputManager
         /// </returns>
         public static bool UpdateDamperSimple(string guidInstance, int magnitude)
         {
+            // Saturation caps the condition's output force - 0 delivers no torque at all.
             return UpdateConditionForceNative(guidInstance, FFBEffects.Damper,
-                0, magnitude, magnitude, 0, 0, 0);
+                0, magnitude, magnitude, 10000, 10000, 0);
         }
 
         /// <summary>
@@ -738,7 +850,7 @@ namespace DirectInputManager
         public static bool UpdateFrictionSimple(string guidInstance, int magnitude)
         {
             return UpdateConditionForceNative(guidInstance, FFBEffects.Friction,
-                0, magnitude, magnitude, 0, 0, 0);
+                0, magnitude, magnitude, 10000, 10000, 0);
         }
 
         /// <summary>
@@ -750,7 +862,7 @@ namespace DirectInputManager
         public static bool UpdateInertiaSimple(string guidInstance, int magnitude)
         {
             return UpdateConditionForceNative(guidInstance, FFBEffects.Inertia,
-                0, magnitude, magnitude, 0, 0, 0);
+                0, magnitude, magnitude, 10000, 10000, 0);
         }
 
         public static bool UpdatePeriodicSimple(string guidInstance, FFBEffects effectType, int magnitude, uint period = 30000, int rampStart = 0, int rampEnd = 0)

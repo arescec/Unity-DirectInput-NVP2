@@ -218,7 +218,7 @@ public struct FlatJoyState2State : IInputStateTypeInfo
 // DirectInputDevice - InputSystem Logic
 //////////////////////////////////////////////////////////////
 
-#if UNITY_EDITOR
+#if UNITY_EDITOR && UNITY_STANDALONE_WIN
 [InitializeOnLoad]
 #endif
 [DefaultExecutionOrder(-740)]
@@ -228,7 +228,7 @@ public class DirectInputDevice : InputDevice, IInputUpdateCallbackReceiver
     public static bool isFullyDone = false;
     public static DirectInputDevice Current { get; private set; }
 
-#if UNITY_EDITOR
+#if UNITY_EDITOR && UNITY_STANDALONE_WIN
     static DirectInputDevice()
     {
         Initialize();                                                                                         // Make sure layouts are ready even when just in the editor
@@ -238,6 +238,7 @@ public class DirectInputDevice : InputDevice, IInputUpdateCallbackReceiver
     [RuntimeInitializeOnLoadMethod]
     private static void Initialize()
     {
+#if UNITY_STANDALONE_WIN
         if (isFullyDone)
             return;
         isFullyDone = false;
@@ -249,6 +250,7 @@ public class DirectInputDevice : InputDevice, IInputUpdateCallbackReceiver
         AddAllDIDevicesToIS();                                                                                // Create InputSystem Devices for the DI Devices
         isFullyDone = true;
         Debug.Assert(isFullyDone == true, "DirectInputDevice has NOT been Initiated therefore Direct Input Is NOT Ready!!");
+#endif                                                                                                        // Native DirectInput is Windows-only; non-Windows targets (incl. editor with a non-Win target active) skip init
     }
 
     public static void GenerateISLayouts()
