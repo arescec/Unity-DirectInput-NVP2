@@ -160,32 +160,31 @@ The DirectInputManager should run on Windows 10 22H2 and newer (e.g., Windows 11
 
 For developers working on the project:
 
-- Visual Studio 2019 or newer
-- .NET 8 SDK
-- Windows SDK (for DirectInput headers)
-- Microsoft Visual C++ Redistributable
-- C++ build tools if modifying the native DLL
-  You _may_ need to enable "allow unsafe code" in the Player Settings of your Unity project to build your game, or not - not tested.
+- Visual Studio 2022 or Build Tools 2022 with the v143 C++ toolset
+- Windows SDK and C++ build tools if modifying the native DLL
+- .NET 8 SDK if modifying the optional DirectInput Explorer
 
 ### User Requirements
 
 For end users running the built application:
 
-- Microsoft Visual C++ Redistributable
+- Microsoft Visual C++ 2015–2022 Redistributable (x64)
 - .NET 8 Desktop Runtime (for the optional DirectInput Explorer)
-- Windows 10 22H2 or newer (Can be used in Windows 7+ theoretically, but not tested)
-- The DirectInputForceFeedback.dll must be properly deployed alongside the application
+- Windows 10 22H2 or newer
+- A Windows x64 player with `DirectInputForceFeedback.dll` deployed alongside the application
 - No special DirectX installation is required on modern Windows, as DirectInput is part of the OS
   The project provides force feedback support for DirectInput-compatible devices like joysticks, wheels, and game controllers. It's designed to work both as a standalone .NET application and within Unity projects.
 
 ### Additional Installation Info
 
-For Unitypackage, if you do not have some SDKs installed, you may get an error stating that the DLL is not found. To solve that issue, do the following:
+End users should not need to rebuild the native plugin. For a DLL-not-found error, first confirm that the active target is Windows x64, the plugin importer enables Windows x86_64, the DLL is present in the player, and the x64 Visual C++ redistributable is installed.
+
+Rebuild the DLL only when modifying the native plugin or changing its toolchain:
 
 > 0. Clone the [DirectInput repository at v1.2.0](https://github.com/arescec/Unity-DirectInput-NVP2/tree/v1.2.0),
-> 1. Then go to the `/DirectInputForcefeedback~` folder, where there is a `.sln` Visual Studio project file,
-> 2. Open it and press F5 in VS to build a new DLL, where you'll be asked to install the missing SDKs
-> 3. The newly built DLL will be available in the directory specified by the `output` setting in Visual Studio; then copy it from where it was created, and paste it over the DLL in Unity's `Asset/Plugin` folder for Direct Input. However, this step should be done by Visual Studio after a build by itself.
+> 1. Open `/src~/DirectInputForceFeedback~/DirectInputForceFeedback.sln` in Visual Studio,
+> 2. Select `Release | x64` and build the solution, installing any requested Windows SDK components,
+> 3. The post-build step copies the result to `/Runtime/Plugins/DLL/DirectInputForceFeedback.dll`. If the copy step is disabled, replace that file manually with the x64 Release DLL.
 
 ### Force Feedback Axis Support
 

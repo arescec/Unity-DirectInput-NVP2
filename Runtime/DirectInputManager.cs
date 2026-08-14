@@ -1538,7 +1538,7 @@ namespace DirectInputManager
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern IntPtr LocalFree(IntPtr hMem);
 
-        [DllImport("kernel32.dll", SetLastError = true)]
+        [DllImport("kernel32.dll", EntryPoint = "FormatMessageW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
         static extern int FormatMessage(FormatMessageFlags dwFlags, IntPtr lpSource, uint dwMessageId, uint dwLanguageId, ref IntPtr lpBuffer, uint nSize, IntPtr Arguments);
 
         [Flags]
@@ -1579,11 +1579,14 @@ namespace DirectInputManager
                     return "Unable to get error code string from System - Error " + le.ToString();
                 }
 
-                string sRet = PtrToStringUTF8(lpMsgBuf);
-
-                // Free the buffer.
-                lpMsgBuf = LocalFree(lpMsgBuf);
-                return sRet;
+                try
+                {
+                    return Marshal.PtrToStringUni(lpMsgBuf) ?? string.Empty;
+                }
+                finally
+                {
+                    LocalFree(lpMsgBuf);
+                }
             }
             catch (Exception e)
             {
@@ -1863,10 +1866,11 @@ namespace DirectInputManager
     public struct DeviceInfo
     {
         public uint deviceType;
-        [MarshalAs(UnmanagedType.LPStr)] public string guidInstance;
-        [MarshalAs(UnmanagedType.LPStr)] public string guidProduct;
-        [MarshalAs(UnmanagedType.LPStr)] public string instanceName;
-        [MarshalAs(UnmanagedType.LPStr)] public string productName;
+        [MarshalAs(UnmanagedType.LPUTF8Str)] public string guidInstance;
+        [MarshalAs(UnmanagedType.LPUTF8Str)] public string guidProduct;
+        [MarshalAs(UnmanagedType.LPUTF8Str)] public string instanceName;
+        [MarshalAs(UnmanagedType.LPUTF8Str)] public string productName;
+        [MarshalAs(UnmanagedType.I1)]
         public bool FFBCapable;
     }
 

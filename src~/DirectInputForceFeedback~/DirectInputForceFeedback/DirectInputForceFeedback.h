@@ -33,6 +33,7 @@ extern "C" { // Everything to be made available by the DLL
 	DIRECTINPUTFORCEFEEDBACK_API void UNITY_INTERFACE_API UnityPluginLoad(void* unityInterfaces);
 	DIRECTINPUTFORCEFEEDBACK_API void UNITY_INTERFACE_API UnityPluginUnload();
 	DIRECTINPUTFORCEFEEDBACK_API int UNITY_INTERFACE_API GetPluginVersion();
+	DIRECTINPUTFORCEFEEDBACK_API void InitializeForStandalone();
 
 	// Add safer memory management for DeviceInfo
 	struct DeviceInfo {

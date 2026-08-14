@@ -150,5 +150,54 @@ namespace DirectInputManager.Editor.Tests
             Assert.That(global::DirectInputEditorInitializationPolicy.ShouldAutoInitialize(false), Is.True,
                 "Interactive editor auto-initialization must remain unchanged.");
         }
+
+        [Test]
+        public void DeviceInfo_UsesNativeLayoutAndEncoding()
+        {
+            var field = typeof(global::DirectInputManager.DeviceInfo)
+                .GetField(nameof(global::DirectInputManager.DeviceInfo.FFBCapable));
+            var marshalAs = (System.Runtime.InteropServices.MarshalAsAttribute)
+                System.Attribute.GetCustomAttribute(field, typeof(System.Runtime.InteropServices.MarshalAsAttribute));
+
+            Assert.That(marshalAs, Is.Not.Null);
+            Assert.That(marshalAs.Value, Is.EqualTo(System.Runtime.InteropServices.UnmanagedType.I1));
+            Assert.That(System.IntPtr.Size, Is.EqualTo(8), "The DirectInput package supports Windows x64 only.");
+            Assert.That(System.Runtime.InteropServices.Marshal.OffsetOf(
+                typeof(global::DirectInputManager.DeviceInfo), nameof(global::DirectInputManager.DeviceInfo.FFBCapable)).ToInt32(),
+                Is.EqualTo(40));
+            Assert.That(System.Runtime.InteropServices.Marshal.SizeOf(typeof(global::DirectInputManager.DeviceInfo)),
+                Is.EqualTo(48));
+
+            string[] utf8Fields =
+            {
+                nameof(global::DirectInputManager.DeviceInfo.guidInstance),
+                nameof(global::DirectInputManager.DeviceInfo.guidProduct),
+                nameof(global::DirectInputManager.DeviceInfo.instanceName),
+                nameof(global::DirectInputManager.DeviceInfo.productName)
+            };
+            foreach (string fieldName in utf8Fields)
+            {
+                var stringField = typeof(global::DirectInputManager.DeviceInfo).GetField(fieldName);
+                var stringMarshalAs = (System.Runtime.InteropServices.MarshalAsAttribute)
+                    System.Attribute.GetCustomAttribute(stringField, typeof(System.Runtime.InteropServices.MarshalAsAttribute));
+
+                Assert.That(stringMarshalAs, Is.Not.Null, fieldName);
+                Assert.That(stringMarshalAs.Value, Is.EqualTo(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str), fieldName);
+            }
+        }
+
+        [Test]
+        public void WinErrors_RequestsUnicodeSystemMessages()
+        {
+            var method = typeof(global::DirectInputManager.WinErrors).GetMethod(
+                "FormatMessage", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            var import = (System.Runtime.InteropServices.DllImportAttribute)
+                System.Attribute.GetCustomAttribute(method, typeof(System.Runtime.InteropServices.DllImportAttribute));
+
+            Assert.That(import, Is.Not.Null);
+            Assert.That(import.EntryPoint, Is.EqualTo("FormatMessageW"));
+            Assert.That(import.CharSet, Is.EqualTo(System.Runtime.InteropServices.CharSet.Unicode));
+            Assert.That(import.ExactSpelling, Is.True);
+        }
     }
 }
