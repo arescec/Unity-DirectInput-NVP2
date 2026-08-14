@@ -46,7 +46,7 @@ The package will create a virtual device inside Unity's Input System. This devic
 > Prerequisite: This package requires the use of Unity's new Input System to ensure [com.unity.inputsystem](https://docs.unity3d.com/Packages/com.unity.inputsystem@1.0/manual/QuickStartGuide.html) is installed in the project. Install it via the package manager:
 > `Window -> Package Manager => Input System`, recommended only to activate and use this Input System.
 
-The package declares Unity UI (`com.unity.ugui` 1.0.0) because both bundled examples use UGUI. The examples work with the Built-in Render Pipeline and do not require URP.
+The package declares Unity UI (`com.unity.ugui` 1.0.0) for the Simple UGUI example. Both examples work with the Built-in Render Pipeline and do not require URP.
 
 ## Installation Options:
 
