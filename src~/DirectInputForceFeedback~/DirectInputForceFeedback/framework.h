@@ -3,6 +3,8 @@
 #define WIN32_LEAN_AND_MEAN
 // Windows Header Files
 #include <windows.h>
+#include <oleauto.h>
+#pragma comment(lib, "oleaut32.lib")
 
 // C++ Includes
 #include <vector>
@@ -14,10 +16,5 @@
 #include <dinput.h>
 #pragma comment(lib, "dinput8.lib")
 #pragma comment(lib, "dxguid.lib")
-
-// ATL Includes
-#include <atlbase.h>    // For ATL::CComBSTR
-#include <atlsafe.h>    // For ATL::CComSafeArray
-
 
 //#include <dbt.h> // Device Change Events

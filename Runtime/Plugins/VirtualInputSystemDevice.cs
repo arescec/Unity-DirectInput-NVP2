@@ -239,6 +239,8 @@ public class DirectInputDevice : InputDevice, IInputUpdateCallbackReceiver
     private static void Initialize()
     {
 #if UNITY_STANDALONE_WIN
+        InputSystem.onBeforeUpdate -= ProcessDirectInputMainThreadActions;
+        InputSystem.onBeforeUpdate += ProcessDirectInputMainThreadActions;
         if (isFullyDone)
             return;
         isFullyDone = false;
@@ -251,6 +253,13 @@ public class DirectInputDevice : InputDevice, IInputUpdateCallbackReceiver
         isFullyDone = true;
         Debug.Assert(isFullyDone == true, "DirectInputDevice has NOT been Initiated therefore Direct Input Is NOT Ready!!");
 #endif                                                                                                        // Native DirectInput is Windows-only; non-Windows targets (incl. editor with a non-Win target active) skip init
+    }
+
+    private static void ProcessDirectInputMainThreadActions()
+    {
+#if UNITY_STANDALONE_WIN
+        DIManager.ProcessPendingMainThreadActions();
+#endif
     }
 
     public static void GenerateISLayouts()

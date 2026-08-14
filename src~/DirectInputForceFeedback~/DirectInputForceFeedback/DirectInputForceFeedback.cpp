@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <limits>
 #include <cstdlib>
+#include <mutex>
 #include "DirectInputForceFeedback.h"
 #include <strsafe.h>
 LPDIRECTINPUT8 _DirectInput = nullptr;
@@ -14,8 +15,56 @@ std::map<DeviceGUID, std::vector<DIEFFECTINFO>> _DeviceEnumeratedEffects;
 std::map<DeviceGUID, std::vector<DIDEVICEOBJECTINSTANCE>> _DeviceFFBAxes;
 std::map<DeviceGUID, std::map<Effects::Type, DIEFFECT>> _DeviceFFBEffectConfig;
 std::map<DeviceGUID, std::map<Effects::Type, LPDIRECTINPUTEFFECT>> _DeviceFFBEffectControl;
+std::recursive_mutex g_DirectInputApiMutex;
 DeviceChangeCallback g_deviceCallback = nullptr;
+HHOOK g_deviceChangeHook = nullptr;
+DWORD g_deviceChangeHookThreadId = 0;
 std::vector<std::wstring> DEBUGDATA;
+
+static void UninstallDeviceChangeHookLocked() {
+	if (!g_deviceChangeHook) {
+		g_deviceChangeHookThreadId = 0;
+		return;
+	}
+
+	if (!UnhookWindowsHookEx(g_deviceChangeHook)) {
+		LogMessage("UninstallDeviceChangeHook: UnhookWindowsHookEx failed: 0x%08X", GetLastError());
+	}
+	else {
+		LogMessage("UninstallDeviceChangeHook: WM_DEVICECHANGE hook removed from thread %lu",
+			static_cast<unsigned long>(g_deviceChangeHookThreadId));
+	}
+
+	g_deviceChangeHook = nullptr;
+	g_deviceChangeHookThreadId = 0;
+}
+
+static void InstallDeviceChangeHookLocked() {
+	const DWORD currentThreadId = GetCurrentThreadId();
+	if (g_deviceChangeHook && g_deviceChangeHookThreadId == currentThreadId) {
+		return;
+	}
+
+	// SetDeviceChangeCallback is called by DIManager.Initialize() on Unity's main thread.
+	// A thread-local WH_CALLWNDPROC hook observes WM_DEVICECHANGE messages delivered to
+	// Unity's windows without injecting this DLL into another process.
+	UninstallDeviceChangeHookLocked();
+	g_deviceChangeHook = SetWindowsHookExW(
+		WH_CALLWNDPROC,
+		_WindowsHookCallback,
+		nullptr,
+		currentThreadId);
+
+	if (!g_deviceChangeHook) {
+		LogMessage("InstallDeviceChangeHook: SetWindowsHookExW failed: 0x%08X", GetLastError());
+		return;
+	}
+
+	g_deviceChangeHookThreadId = currentThreadId;
+	LogMessage("InstallDeviceChangeHook: WM_DEVICECHANGE hook installed on thread %lu",
+		static_cast<unsigned long>(g_deviceChangeHookThreadId));
+}
+
 char* SafeStrDup(const char* source) {
 	if (!source) {
 		LogMessage("SafeStrDup: Source string is null");
@@ -58,11 +107,13 @@ bool IsValidGUIDString(LPCSTR guidString) {
 	return true;
 }
 extern "C" DIRECTINPUTFORCEFEEDBACK_API void UNITY_INTERFACE_API UnityPluginLoad(void* unityInterfaces) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	g_UnityInitialized = true;
 	LogMessage("UnityPluginLoad called");
 	StartDirectInput();
 }
 extern "C" DIRECTINPUTFORCEFEEDBACK_API void UNITY_INTERFACE_API UnityPluginUnload() {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	g_UnityInitialized = false;
 	LogMessage("UnityPluginUnload called");
 	StopDirectInput();
@@ -71,6 +122,7 @@ extern "C" DIRECTINPUTFORCEFEEDBACK_API int UNITY_INTERFACE_API GetPluginVersion
 	return 1;
 }
 extern "C" DIRECTINPUTFORCEFEEDBACK_API void InitializeForStandalone() {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	UnityPluginLoad(nullptr);
 }
 void LogMessage(const char* format, ...) {
@@ -105,6 +157,7 @@ static HRESULT ReacquireDeviceAndEffects(const std::string& GUIDString) {
 	return S_OK;
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT StartDirectInput() {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	if (_DirectInput != nullptr) {
 		LogMessage("DirectInput already initialized");
 		return S_OK;
@@ -125,6 +178,12 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT StartDirectInput() {
 	return S_OK;
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT StopDirectInput() {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
+	// Stop native-to-managed callbacks before releasing DirectInput state. This also
+	// covers UnityPluginUnload and a managed StopDirectInput() call without requiring
+	// the caller to clear the callback separately.
+	g_deviceCallback = nullptr;
+	UninstallDeviceChangeHookLocked();
 	HRESULT hr = S_OK;
 	if (_DirectInput == nullptr) {
 		LogMessage("StopDirectInput: DirectInput already stopped");
@@ -163,6 +222,7 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT StopDirectInput() {
 	return S_OK;
 }
 DIRECTINPUTFORCEFEEDBACK_API DeviceInfo* EnumerateDevices(int& deviceCount) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		HRESULT hr = E_FAIL;
 		deviceCount = 0;
@@ -224,6 +284,7 @@ DIRECTINPUTFORCEFEEDBACK_API DeviceInfo* EnumerateDevices(int& deviceCount) {
 	}
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT CreateDevice(LPCSTR guidInstance) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		HRESULT hr = E_FAIL;
 		if (!g_UnityInitialized) {
@@ -304,6 +365,7 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT CreateDevice(LPCSTR guidInstance) {
 	}
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT DestroyDevice(LPCSTR guidInstance) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		if (!guidInstance) {
 			LogMessage("DestroyDevice: Invalid GUID (null)");
@@ -350,6 +412,7 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT DestroyDevice(LPCSTR guidInstance) {
 	}
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT GetDeviceState(LPCSTR guidInstance, FlatJoyState2& deviceState) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		if (!guidInstance) {
 			LogMessage("GetDeviceState: Invalid GUID (null)");
@@ -399,6 +462,7 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT GetDeviceState(LPCSTR guidInstance, FlatJoy
 	}
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT GetDeviceStateRaw(LPCSTR guidInstance, DIJOYSTATE2& deviceState) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		if (!guidInstance) {
 			LogMessage("GetDeviceStateRaw: Invalid GUID (null)");
@@ -446,6 +510,7 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT GetDeviceStateRaw(LPCSTR guidInstance, DIJO
 	}
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT GetDeviceCapabilities(LPCSTR guidInstance, DIDEVCAPS& deviceCapabilitiesOut) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		if (!guidInstance) {
 			LogMessage("GetDeviceCapabilities: Invalid GUID (null)");
@@ -481,6 +546,7 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT GetDeviceCapabilities(LPCSTR guidInstance, 
 	}
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT SetAutocenter(LPCSTR guidInstance, bool AutocenterState) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		if (!guidInstance) {
 			LogMessage("SetAutocenter: Invalid GUID (null)");
@@ -520,6 +586,7 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT SetAutocenter(LPCSTR guidInstance, bool Aut
 	}
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT GetActiveDevices(int* count, const char*** outStrings) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		if (!count || !outStrings) {
 			LogMessage("GetActiveDevices: Invalid output parameters");
@@ -572,6 +639,7 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT GetActiveDevices(int* count, const char*** 
 	}
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT EnumerateFFBEffects(LPCSTR guidInstance, int* count, const char*** outStrings) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		*count = 0;
 		*outStrings = nullptr;
@@ -640,6 +708,7 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT EnumerateFFBEffects(LPCSTR guidInstance, in
 	}
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT EnumerateFFBAxes(LPCSTR guidInstance, int* count, const char*** outStrings) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		*count = 0;
 		*outStrings = nullptr;
@@ -732,6 +801,7 @@ DIRECTINPUTFORCEFEEDBACK_API void FreeStringArray(const char** strings, int coun
 	LogMessage("FreeStringArray: Successfully freed %d strings", count);
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT CreateFFBEffect(LPCSTR guidInstance, Effects::Type effectType) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		if (!guidInstance) {
 			LogMessage("CreateFFBEffect: Invalid GUID (null)");
@@ -923,6 +993,7 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT CreateFFBEffect(LPCSTR guidInstance, Effect
 	}
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT DestroyFFBEffect(LPCSTR guidInstance, Effects::Type effectType) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		if (!guidInstance) {
 			LogMessage("DestroyFFBEffect: Invalid GUID (null)");
@@ -1019,6 +1090,7 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT DestroyFFBEffect(LPCSTR guidInstance, Effec
 }
 extern "C" DIRECTINPUTFORCEFEEDBACK_API HRESULT UpdateConstantForce(LPCSTR guidInstance, int magnitude)
 {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		if (!guidInstance) {
 			LogMessage("UpdateConstantForce: Invalid GUID (null)");
@@ -1076,6 +1148,7 @@ extern "C" DIRECTINPUTFORCEFEEDBACK_API HRESULT UpdateConstantForce(LPCSTR guidI
 }
 extern "C" DIRECTINPUTFORCEFEEDBACK_API HRESULT UpdatePeriodicForce(LPCSTR guidInstance, Effects::Type effectType, int magnitude, DWORD period, int offset)
 {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		if (!guidInstance) {
 			LogMessage("UpdatePeriodicForce: Invalid GUID (null)");
@@ -1144,6 +1217,7 @@ extern "C" DIRECTINPUTFORCEFEEDBACK_API HRESULT UpdatePeriodicForce(LPCSTR guidI
 }
 extern "C" DIRECTINPUTFORCEFEEDBACK_API HRESULT UpdateRampForce(LPCSTR guidInstance, int startMagnitude, int endMagnitude)
 {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		if (!guidInstance) {
 			LogMessage("UpdateRampForce: Invalid GUID (null)");
@@ -1205,6 +1279,7 @@ extern "C" DIRECTINPUTFORCEFEEDBACK_API HRESULT UpdateConditionForce(LPCSTR guid
 	int offset, int positiveCoefficient, int negativeCoefficient,
 	DWORD positiveSaturation, DWORD negativeSaturation, int deadBand)
 {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		if (!guidInstance) {
 			LogMessage("UpdateConditionForce: Invalid GUID (null)");
@@ -1283,6 +1358,7 @@ extern "C" DIRECTINPUTFORCEFEEDBACK_API HRESULT UpdateConditionForce(LPCSTR guid
 }
 extern "C" DIRECTINPUTFORCEFEEDBACK_API HRESULT UpdateCustomForce(LPCSTR guidInstance, int* forceData, int sampleCount, DWORD samplePeriod)
 {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		if (!guidInstance || !forceData || sampleCount <= 0) {
 			LogMessage("UpdateCustomForce: Invalid parameters");
@@ -1350,6 +1426,7 @@ extern "C" DIRECTINPUTFORCEFEEDBACK_API HRESULT UpdateCustomForce(LPCSTR guidIns
 	}
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT StopAllFFBEffects(LPCSTR guidInstance) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		if (!guidInstance) {
 			LogMessage("StopAllFFBEffects: Invalid GUID (null)");
@@ -1391,16 +1468,27 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT StopAllFFBEffects(LPCSTR guidInstance) {
 	}
 }
 DIRECTINPUTFORCEFEEDBACK_API void SetDeviceChangeCallback(DeviceChangeCallback CB) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	g_deviceCallback = CB;
-	LogMessage("SetDeviceChangeCallback: Callback set");
+	if (CB) {
+		InstallDeviceChangeHookLocked();
+		LogMessage("SetDeviceChangeCallback: Callback set");
+	}
+	else {
+		UninstallDeviceChangeHookLocked();
+		LogMessage("SetDeviceChangeCallback: Callback cleared");
+	}
 }
 DIRECTINPUTFORCEFEEDBACK_API bool IsUnityInitialized() {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	return g_UnityInitialized;
 }
 DIRECTINPUTFORCEFEEDBACK_API bool IsDirectInputInitialized() {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	return _DirectInput != nullptr;
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT GetDILastError(char* buffer, int bufferSize) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	if (!buffer) {
 		LogMessage("GetDILastError: Buffer pointer is null");
 		return E_INVALIDARG;
@@ -1435,6 +1523,7 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT GetDILastError(char* buffer, int bufferSize
 	return S_OK;
 }
 DIRECTINPUTFORCEFEEDBACK_API HRESULT DEBUG1(LPCSTR guidInstance, SAFEARRAY** DebugData) {
+	std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
 	try {
 		HRESULT hr = E_FAIL;
 		std::vector<std::wstring> debugInfo;
@@ -1531,36 +1620,8 @@ DIRECTINPUTFORCEFEEDBACK_API HRESULT DEBUG1(LPCSTR guidInstance, SAFEARRAY** Deb
 				else {
 					debugInfo.push_back(L"    ERROR: Invalid constant force parameters");
 				}
-				debugInfo.push_back(L"Testing Constant Force Modification:");
-				try {
-					LONG originalMagnitude = 0;
-					if (cf) originalMagnitude = cf->lMagnitude;
-					LONG testMagnitude = DI_FFNOMINALMAX / 2;
-					debugInfo.push_back(L"  - Setting magnitude to 50%: " + std::to_wstring(testMagnitude));
-					if (cf) {
-						cf->lMagnitude = testMagnitude;
-						hr = _DeviceFFBEffectControl[GUIDString][Effects::Type::ConstantForce]->SetParameters(
-							&effectConfig, DIEP_TYPESPECIFICPARAMS);
-						if (SUCCEEDED(hr)) {
-							debugInfo.push_back(L"  - Successfully applied 50% force");
-						}
-						else {
-							debugInfo.push_back(L"  - Failed to apply 50% force - 0x" + std::to_wstring(hr));
-						}
-						cf->lMagnitude = originalMagnitude;
-						hr = _DeviceFFBEffectControl[GUIDString][Effects::Type::ConstantForce]->SetParameters(
-							&effectConfig, DIEP_TYPESPECIFICPARAMS);
-						if (SUCCEEDED(hr)) {
-							debugInfo.push_back(L"  - Successfully restored original force");
-						}
-						else {
-							debugInfo.push_back(L"  - Failed to restore original force - 0x" + std::to_wstring(hr));
-						}
-					}
-				}
-				catch (...) {
-					debugInfo.push_back(L"  - Exception occurred during force modification test");
-				}
+				// Diagnostics must never alter an active effect or actuate connected hardware.
+				debugInfo.push_back(L"    - Diagnostic mode is read-only; effect parameters were not changed");
 			}
 			else {
 				debugInfo.push_back(L"  - Constant Force effect is not active");
@@ -1725,8 +1786,15 @@ LRESULT _WindowsHookCallback(int code, WPARAM wParam, LPARAM lParam) {
 		PCWPSTRUCT pMsg = (PCWPSTRUCT)lParam;
 		if (pMsg->message == WM_DEVICECHANGE) {
 			LogMessage("_WindowsHookCallback: Device change detected, wParam: 0x%08X", pMsg->wParam);
-			if (g_deviceCallback) {
-				g_deviceCallback(static_cast<DBTEvents>(pMsg->wParam));
+			DeviceChangeCallback callback = nullptr;
+			{
+				std::lock_guard<std::recursive_mutex> apiLock(g_DirectInputApiMutex);
+				callback = g_deviceCallback;
+			}
+			if (callback) {
+				// Never invoke managed code while holding the native API lock. The callback only
+				// enqueues work for Unity's main thread and may later re-enter this DLL.
+				callback(static_cast<DBTEvents>(pMsg->wParam));
 			}
 		}
 		return CallNextHookEx(NULL, code, wParam, lParam);
@@ -1737,32 +1805,38 @@ LRESULT _WindowsHookCallback(int code, WPARAM wParam, LPARAM lParam) {
 	}
 }
 HRESULT BuildSafeArray(std::vector<std::wstring> sourceData, SAFEARRAY** SafeArrayData) {
-	HRESULT hr = E_FAIL;
-	try {
-		const LONG dataEntries = static_cast<LONG>(sourceData.size());
-		CComSafeArray<BSTR> safeArray(dataEntries);
-		for (LONG i = 0; i < dataEntries; i++) {
-			CComBSTR bstr = ToBstr(sourceData[i]);
-			if (FAILED(hr = safeArray.SetAt(i, bstr.Detach(), FALSE))) {
-				LogMessage("BuildSafeArray: Failed to set array element: 0x%08X", hr);
-				AtlThrow(hr);
-			}
+	if (!SafeArrayData) {
+		return E_POINTER;
+	}
+	*SafeArrayData = nullptr;
+
+	const ULONG dataEntries = static_cast<ULONG>(sourceData.size());
+	SAFEARRAY* safeArray = SafeArrayCreateVector(VT_BSTR, 0, dataEntries);
+	if (!safeArray) {
+		LogMessage("BuildSafeArray: Failed to allocate SAFEARRAY");
+		return E_OUTOFMEMORY;
+	}
+
+	for (LONG i = 0; i < static_cast<LONG>(dataEntries); ++i) {
+		const std::wstring& value = sourceData[static_cast<size_t>(i)];
+		BSTR bstr = SysAllocStringLen(value.data(), static_cast<UINT>(value.size()));
+		if (!bstr && !value.empty()) {
+			SafeArrayDestroy(safeArray);
+			LogMessage("BuildSafeArray: Failed to allocate string element");
+			return E_OUTOFMEMORY;
 		}
-		*SafeArrayData = safeArray.Detach();
-		return S_OK;
+
+		HRESULT hr = SafeArrayPutElement(safeArray, &i, bstr);
+		SysFreeString(bstr);
+		if (FAILED(hr)) {
+			SafeArrayDestroy(safeArray);
+			LogMessage("BuildSafeArray: Failed to set array element: 0x%08X", hr);
+			return hr;
+		}
 	}
-	catch (const CAtlException& e) {
-		LogMessage("BuildSafeArray: CAtlException: 0x%08X", static_cast<HRESULT>(e));
-		return e;
-	}
-	catch (const std::exception& e) {
-		LogMessage("BuildSafeArray: Exception: %s", e.what());
-		return E_FAIL;
-	}
-	catch (...) {
-		LogMessage("BuildSafeArray: Unknown exception");
-		return E_FAIL;
-	}
+
+	*SafeArrayData = safeArray;
+	return S_OK;
 }
 std::wstring string_to_wstring(const std::string& str) {
 	if (str.empty()) return std::wstring();
@@ -1933,12 +2007,6 @@ GUID Device2GUID(LPDIRECTINPUTDEVICE8 Device) {
 		return result;
 	}
 	return deviceInfo.guidInstance;
-}
-inline CComBSTR ToBstr(const std::wstring& s) {
-	if (s.empty()) {
-		return CComBSTR();
-	}
-	return CComBSTR(static_cast<int>(s.size()), s.data());
 }
 void DestroyDeviceIfExists(LPCSTR guidInstance) {
 	if (!guidInstance) {

@@ -487,8 +487,43 @@ namespace DirectInputExplorer
         //////////////////////////////////////////////////////////////
         private void ButtonDebug_Click(object sender, EventArgs e)
         {
-            int hr = DirectInputManager.Native.DEBUG1(DIManager.Devices[ComboBoxDevices.SelectedIndex].guidInstance, out string[] DEBUGDATA);
-            LabelDebug.Text = string.Join(hr==0 ? "\n" : $"Error: return code {hr}\n", DEBUGDATA);
+            if (ComboBoxDevices.SelectedIndex < 0 ||
+                ComboBoxDevices.SelectedIndex >= DIManager.Devices.Length)
+            {
+                LabelDebug.Text = "Diagnostics: select a device first.";
+                return;
+            }
+
+            DeviceInfo device = DIManager.Devices[ComboBoxDevices.SelectedIndex];
+            bool isActive = DIManager.IsDeviceActive(device);
+            string diagnostics =
+                $"Product: {device.productName}\n" +
+                $"Instance: {device.instanceName}\n" +
+                $"GUID: {device.guidInstance}\n" +
+                $"Attached: {isActive}\n" +
+                $"FFB capable: {device.FFBCapable}";
+
+            // Keep this diagnostic read-only. The old native DEBUG1 helper temporarily changed an
+            // active constant-force effect to 50%, which made an innocent-looking Debug button
+            // capable of moving a connected wheel.
+            if (isActive)
+            {
+                DIDEVCAPS caps = DIManager.GetDeviceCapabilities(device);
+                diagnostics +=
+                    $"\nAxes: {caps.dwAxes}\n" +
+                    $"Buttons: {caps.dwButtons}\n" +
+                    $"POVs: {caps.dwPOVs}";
+
+                if (device.FFBCapable)
+                {
+                    string[] effects = DIManager.GetDeviceFFBCapabilities(device);
+                    diagnostics += effects.Length == 0
+                        ? "\nFFB effects: none reported"
+                        : $"\nFFB effects:\n{string.Join("\n", effects)}";
+                }
+            }
+
+            LabelDebug.Text = diagnostics;
         }
     }
 }

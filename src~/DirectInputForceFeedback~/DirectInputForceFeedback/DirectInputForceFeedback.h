@@ -175,7 +175,6 @@ GUID LPCSTRGUIDtoGUID(LPCSTR guidInstance);
 FlatJoyState2 FlattenDIJOYSTATE2(DIJOYSTATE2 DeviceState);
 bool GUIDMatch(LPCSTR guidInstance, LPDIRECTINPUTDEVICE8 Device);
 GUID Device2GUID(LPDIRECTINPUTDEVICE8 Device);
-inline CComBSTR ToBstr(const std::wstring& s);
 void DestroyDeviceIfExists(LPCSTR guidInstance);
 HRESULT BuildSafeArray(std::vector<std::wstring> sourceData, /*[out]*/ SAFEARRAY** SafeArrayData);
 DWORD AxisTypeToDIJOFS(GUID axisType);

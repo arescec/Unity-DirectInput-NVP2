@@ -21,18 +21,25 @@ _! Please bind your DirectInput device keys by pressing the F2 button, or by cli
 ### Fully integrated with Unity's Input System, supports _any_ DirectInput device
 
 [![Made with Unity](https://img.shields.io/badge/Made%20with-Unity-57b9d3.svg?style=for-the-badge&logo=unity)](https://unity3d.com)
-![GitHub issues open](https://img.shields.io/github/issues/ImDanOush/Unity-DirectInput?style=for-the-badge)
-![GitHub issues close](https://img.shields.io/github/issues-closed/ImDanOush/Unity-DirectInput?style=for-the-badge)
-![GitHub package.json version](https://img.shields.io/github/package-json/v/ImDanOush/Unity-DirectInput?style=for-the-badge)
-![GitHub](https://img.shields.io/github/license/ImDanOush/Unity-DirectInput?style=for-the-badge)
+![GitHub issues open](https://img.shields.io/github/issues/arescec/Unity-DirectInput-NVP2?style=for-the-badge)
+![GitHub issues close](https://img.shields.io/github/issues-closed/arescec/Unity-DirectInput-NVP2?style=for-the-badge)
+![GitHub package.json version](https://img.shields.io/github/package-json/v/arescec/Unity-DirectInput-NVP2?style=for-the-badge)
+![GitHub](https://img.shields.io/github/license/arescec/Unity-DirectInput-NVP2?style=for-the-badge)
 
-The package will create a virtual device inside Unity's Input System. This device can then be used like any other device inside the Input System, allowing for easy rebinding. ForceFeedback capabilities can be accessed via the DIManager class. The [DirectInputExplorer](https://github.com/imDanoush/Unity-DirectInput/tree/main/src~/DirectInputExplorer~) is a Windows Forms application built in parallel with the C++ library to enable quick development by avoiding the need to reload Unity after every change. It also functions as an easy way to examine DirectInput devices.
+The package will create a virtual device inside Unity's Input System. This device can then be used like any other device inside the Input System, allowing for easy rebinding. ForceFeedback capabilities can be accessed via the DIManager class. The [DirectInputExplorer](https://github.com/arescec/Unity-DirectInput-NVP2/tree/v1.2.0/src~/DirectInputExplorer~) is a Windows Forms application built in parallel with the C++ library to enable quick development by avoiding the need to reload Unity after every change. It also functions as an easy way to examine DirectInput devices.
 
 ![image](https://github.com/user-attachments/assets/fcd321cb-7b7c-437a-b033-d80a78576f99)
 
 # Quick Start
 
 ![image](https://github.com/user-attachments/assets/12feffae-5311-4603-a983-fee9ed45e372)
+
+## 1.2.0 - 2026-08-13
+
+- Device-added and device-removed notifications are captured by a Unity-thread Windows message hook, then marshalled to Unity's main thread before Unity Input System APIs or user callbacks run. Overlapping scans are coalesced, queued work from a stopped or restarted DirectInput session is discarded, and managed device caches are reset during teardown. Pre-stop external force-writer leases stay quarantined until released so a restarted session cannot grant a competing writer for the same device. The hook is removed when DirectInput stops or the plugin unloads.
+- Native device and force-feedback operations are serialized, allowing a high-rate force writer to coexist safely with main-thread effect setup and teardown.
+- The obsolete NWH Vehicle Physics v13 integration archive was removed. NWH Vehicle Physics 2 v14.3 and newer ship a self-contained DirectInput FFB sample instead.
+- The minimum supported Unity version is now stated accurately as Unity 2021.3 LTS.
 
 # Installation
 
@@ -54,7 +61,7 @@ The package will create a virtual device inside Unity's Input System. This devic
 6. **Enter Git URL**: In the text box that appears, enter:
 
 ```
-https://github.com/imDanoush/Unity-DirectInput.git
+https://github.com/arescec/Unity-DirectInput-NVP2.git#v1.2.0
 ```
 
 7. **Install**: Click the **Install** button and Unity will download and install the package
@@ -79,7 +86,7 @@ If you prefer manual installation or don't have Git installed:
 
 Regardless of installation method, **restart Unity** to ensure proper DLL loading and access to the new runtime UI features.
 
-> **Note:** Folders ending with `~` are excluded by Unity during import and contain the Windows ForceFeedback Explorer application located at `./DirectInputExplorer~\DirectInputExplorer\bin\` for advanced device testing and configuration.
+> **Note:** Folders ending with `~` are excluded by Unity during import. The Windows ForceFeedback Explorer application is shipped at [`./src~/DirectInputExplorer~/DirectInputExplorer/bin/Release/net8.0-windows10.0.19041.0/`](./src~/DirectInputExplorer~/DirectInputExplorer/bin/Release/net8.0-windows10.0.19041.0/) for advanced device inspection and diagnostics.
 
 ## Supported ForceFeedback Effects
 
@@ -139,7 +146,7 @@ Note for pedals: exclusively input readings would work; FFB pedals and haptic de
 
 ## Environment
 
-- Any Unity version that is using the .NET C# v5 should work
+- Unity 2021.3 LTS or newer, with a Windows standalone build target
 
 ### Windows Version Support
 
@@ -150,7 +157,7 @@ The DirectInputManager should run on Windows 10 22H2 and newer (e.g., Windows 11
 For developers working on the project:
 
 - Visual Studio 2019 or newer
-- .NET 5 SDK
+- .NET 8 SDK
 - Windows SDK (for DirectInput headers)
 - Microsoft Visual C++ Redistributable
 - C++ build tools if modifying the native DLL
@@ -161,7 +168,7 @@ For developers working on the project:
 For end users running the built application:
 
 - Microsoft Visual C++ Redistributable
-- .NET 5 Runtime
+- .NET 8 Desktop Runtime (for the optional DirectInput Explorer)
 - Windows 10 22H2 or newer (Can be used in Windows 7+ theoretically, but not tested)
 - The DirectInputForceFeedback.dll must be properly deployed alongside the application
 - No special DirectX installation is required on modern Windows, as DirectInput is part of the OS
@@ -171,7 +178,7 @@ For end users running the built application:
 
 For Unitypackage, if you do not have some SDKs installed, you may get an error stating that the DLL is not found. To solve that issue, do the following:
 
-> 0. Clone the [DirectInput repository](https://github.com/imDanoush/Unity-DirectInput/),
+> 0. Clone the [DirectInput repository at v1.2.0](https://github.com/arescec/Unity-DirectInput-NVP2/tree/v1.2.0),
 > 1. Then go to the `/DirectInputForcefeedback~` folder, where there is a `.sln` Visual Studio project file,
 > 2. Open it and press F5 in VS to build a new DLL, where you'll be asked to install the missing SDKs
 > 3. The newly built DLL will be available in the directory specified by the `output` setting in Visual Studio; then copy it from where it was created, and paste it over the DLL in Unity's `Asset/Plugin` folder for Direct Input. However, this step should be done by Visual Studio after a build by itself.
@@ -200,6 +207,6 @@ The original fundamentals coded by Mr.TimCakes, though, got significantly change
 
 # License
 
-This project is free Open-Source software released under the LGPL-3.0 License. Further information can be found under the terms specified in the [license](/../../blob/main/LICENSE).
+This project is free Open-Source software released under the LGPL-3.0 License. Further information can be found under the terms specified in the [license](https://github.com/arescec/Unity-DirectInput-NVP2/blob/v1.2.0/LICENSE).
 
 <a href="https://www.flaticon.com/free-icons/drive" title="drive icons">Drive icons created by Freepik - Flaticon</a>

@@ -1,12 +1,12 @@
 {
   "name": "com.directinput.unity",
   "displayName": "DirectInput",
-  "version": "1.1.1",
-  "unity": "2017.0",
+  "version": "1.2.0",
+  "unity": "2021.3",
   "description": "A native Direct Input plugin to expose DirectX Input & ForceFeedback for Unity",
-  "documentationUrl": "https://github.com/imDanoush/Unity-DirectInput",
-  "changelogUrl": "https://github.com/imDanoush/Unity-DirectInput/commits/main/",
-  "licensesUrl": "https://github.com/imDanoush/Unity-DirectInput/blob/main/LICENSE",
+  "documentationUrl": "https://github.com/arescec/Unity-DirectInput-NVP2/tree/v1.2.0",
+  "changelogUrl": "https://github.com/arescec/Unity-DirectInput-NVP2/commits/v1.2.0",
+  "licensesUrl": "https://github.com/arescec/Unity-DirectInput-NVP2/blob/v1.2.0/LICENSE",
   "dependencies": {
     "com.unity.inputsystem": "1.0.2"
   },
@@ -42,11 +42,6 @@
       "displayName": "Simple UGUI Example",
       "description": "(Don't import both Examples at once!) Another example demo to learn and actually use this in your projects using a simple key-binding UGUI menu with understanding the key points!",
       "path": "Samples~/simple"
-    },
-    {
-      "displayName": "NWH Vehicle Physics 2 v13 FFB Sample Demo",
-      "description": "(Needs one of the above example demo assets) Uncover how to utilize this Direct Input API for DInput and ForceFeedback Devices for NWH Vehicle Physics 2 v13, You need to import the vehicle physics assets first!",
-      "path": "Samples~/nwhvp"
     }
   ],
   "hideInEditor": false

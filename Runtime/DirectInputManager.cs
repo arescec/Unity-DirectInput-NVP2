@@ -9,12 +9,15 @@ using System.Security.Cryptography;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Runtime.CompilerServices;
 #if UNITY_EDITOR
 using UnityEditor.PackageManager;
 #endif
 #if UNITY_STANDALONE_WIN
 using UnityEngine;
 #endif
+
+[assembly: InternalsVisibleTo("directinput.unity.Editor.Tests")]
 
 namespace DirectInputManager
 {
@@ -155,13 +158,20 @@ namespace DirectInputManager
         // Private Variables - For Internal use
         //////////////////////////////////////////////////////////////
 
-        private static bool _isInitialized = false;               // is DIManager ready
+        private static volatile bool _isInitialized = false;      // is DIManager ready
         private static DeviceInfo[] _devices = Array.Empty<DeviceInfo>(); // Hold data for devices plugged in
         private static readonly Dictionary<string, ActiveDeviceInfo> _activeDevices = new Dictionary<string, ActiveDeviceInfo>(); // Hold data for devices actively attached
         private static readonly object ExternalFfbOwnershipLock = new object();
         private static readonly Dictionary<string, int> ExternalFfbWriterCounts = new Dictionary<string, int>();
         private static readonly HashSet<string> DeferredEffectStops = new HashSet<string>();
         private static readonly HashSet<string> DeferredDeviceDestroys = new HashSet<string>();
+        private static readonly HashSet<string> RetiredExternalFfbWriterGuids = new HashSet<string>();
+        private static readonly object DirectInputLifecycleLock = new object();
+        private static readonly object DeviceEnumerationLock = new object();
+        private static readonly ConcurrentQueue<Action> PendingMainThreadActions = new ConcurrentQueue<Action>();
+        private static readonly DeviceChangeScanCoordinator DeviceChangeScans = new DeviceChangeScanCoordinator();
+        private static SynchronizationContext _mainThreadContext;
+        private static int _mainThreadId;
 
         //////////////////////////////////////////////////////////////
         // Public Variables
@@ -169,6 +179,91 @@ namespace DirectInputManager
         public static bool IsInitialized { get => _isInitialized; }
         public static DeviceInfo[] Devices { get => _devices; }
         public static Dictionary<string, ActiveDeviceInfo> ActiveDevices { get => _activeDevices; }
+
+#if UNITY_STANDALONE_WIN
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+        private static void CaptureUnityMainThread()
+        {
+            CaptureMainThreadContext();
+        }
+#endif
+
+        private static void CaptureMainThreadContext()
+        {
+            SynchronizationContext context = SynchronizationContext.Current;
+            if (context == null && Volatile.Read(ref _mainThreadId) != 0)
+            {
+                return;
+            }
+
+            _mainThreadContext = context;
+            Volatile.Write(ref _mainThreadId, Thread.CurrentThread.ManagedThreadId);
+        }
+
+        private static void DispatchToMainThread(Action action)
+        {
+            if (action == null)
+            {
+                return;
+            }
+
+            int mainThreadId = Volatile.Read(ref _mainThreadId);
+            if (mainThreadId != 0 && Thread.CurrentThread.ManagedThreadId == mainThreadId)
+            {
+                ExecuteMainThreadAction(action);
+                return;
+            }
+
+            SynchronizationContext context = _mainThreadContext;
+            if (context != null)
+            {
+                try
+                {
+                    context.Post(_ => ExecuteMainThreadAction(action), null);
+                    return;
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Domain reload or player shutdown. The Input System pump below is the fallback.
+                }
+            }
+
+#if UNITY_STANDALONE_WIN
+            PendingMainThreadActions.Enqueue(action);
+#else
+            // Standalone .NET consumers do not host Unity APIs or a UnitySynchronizationContext.
+            ExecuteMainThreadAction(action);
+#endif
+        }
+
+        private static void ExecuteMainThreadAction(Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                DebugLog($"DirectInput main-thread callback failed: {ex}");
+            }
+        }
+
+        /// <summary>
+        /// Runs native callbacks that arrived before Unity's synchronization context was available.
+        /// Call only from Unity's main thread. The bundled Input System device pumps this automatically.
+        /// </summary>
+        public static void ProcessPendingMainThreadActions()
+        {
+            if (Volatile.Read(ref _mainThreadId) == 0)
+            {
+                CaptureMainThreadContext();
+            }
+
+            while (PendingMainThreadActions.TryDequeue(out Action action))
+            {
+                ExecuteMainThreadAction(action);
+            }
+        }
 
         /// <summary>
         /// Lease used by an external force-feedback writer. Destructive native calls for the same
@@ -189,13 +284,19 @@ namespace DirectInputManager
                 if (string.IsNullOrEmpty(guidInstance)) return;
                 lock (ExternalFfbOwnershipLock)
                 {
-                    if (!ExternalFfbWriterCounts.TryGetValue(guidInstance, out int count)) return;
-                    if (count > 1) ExternalFfbWriterCounts[guidInstance] = count - 1;
-                    else ExternalFfbWriterCounts.Remove(guidInstance);
+                    ReleaseExternalFfbWriterLease(
+                        ExternalFfbWriterCounts,
+                        RetiredExternalFfbWriterGuids,
+                        guidInstance);
                 }
             }
         }
 
+        /// <summary>
+        /// Acquires ownership for an external force-feedback writer. Returns null while DirectInput
+        /// is stopped, teardown for the device is pending, or a writer from a stopped session has
+        /// not released its lease yet.
+        /// </summary>
         public static ExternalFfbWriterLease AcquireExternalFfbWriter(string guidInstance)
         {
             if (string.IsNullOrEmpty(guidInstance))
@@ -203,7 +304,12 @@ namespace DirectInputManager
 
             lock (ExternalFfbOwnershipLock)
             {
-                if (DeferredEffectStops.Contains(guidInstance) || DeferredDeviceDestroys.Contains(guidInstance))
+                if (!CanAcquireExternalFfbWriterLease(
+                        _isInitialized,
+                        guidInstance,
+                        RetiredExternalFfbWriterGuids,
+                        DeferredEffectStops,
+                        DeferredDeviceDestroys))
                     return null;
                 ExternalFfbWriterCounts.TryGetValue(guidInstance, out int count);
                 ExternalFfbWriterCounts[guidInstance] = count + 1;
@@ -258,21 +364,35 @@ namespace DirectInputManager
         /// </returns>
         public static bool Initialize()
         {
-            if (_isInitialized) { return _isInitialized; }
-            try
+            // Initialize is a Unity main-thread API. Capturing here also supports editor initialization,
+            // which can happen before RuntimeInitializeOnLoadMethod is invoked.
+            lock (DirectInputLifecycleLock)
             {
+                CaptureMainThreadContext();
+                if (_isInitialized) { return _isInitialized; }
+                try
+                {
+                    // Lifecycle always precedes enumeration when both locks are required. Public
+                    // enumeration never takes the lifecycle lock until after its native snapshot
+                    // has released DeviceEnumerationLock, avoiding an inverse lock order.
+                    lock (DeviceEnumerationLock)
+                    {
 #if !UNITY_STANDALONE_WIN
-                Native.InitializeForStandalone();
+                        Native.InitializeForStandalone();
 #endif
-                if (Native.StartDirectInput() != 0) { return _isInitialized = false; }
-                s_deviceChangeCallback = OnDeviceChange;
-                Native.SetDeviceChangeCallback(s_deviceChangeCallback);
-                return _isInitialized = true;
-            }
-            catch (Exception ex)
-            {
-                DebugLog($"Failed to initialize DirectInput: {ex.Message}");
-                return _isInitialized = false;
+                        if (Native.StartDirectInput() != 0) { return _isInitialized = false; }
+                        s_deviceChangeCallback = OnDeviceChange;
+                        Native.SetDeviceChangeCallback(s_deviceChangeCallback);
+                    }
+                    DeviceChangeScans.Activate();
+                    return _isInitialized = true;
+                }
+                catch (Exception ex)
+                {
+                    DeviceChangeScans.Deactivate();
+                    DebugLog($"Failed to initialize DirectInput: {ex.Message}");
+                    return _isInitialized = false;
+                }
             }
         }
 
@@ -281,36 +401,74 @@ namespace DirectInputManager
         /// </summary>
         public static void EnumerateDevices()
         {
-            IntPtr ptrDevices = Native.EnumerateDevices(out int deviceCount); // Returns pointer to list of devices and how many are available
+            if (!DeviceChangeScans.TryCaptureActiveGeneration(out int generation)) return;
+            TryPublishDeviceSnapshot(generation, EnumerateDeviceSnapshot());
+        }
 
-            if (deviceCount > 0)
+        private static DeviceInfo[] EnumerateDeviceSnapshot()
+        {
+            // The native pointer is backed by a shared vector and remains valid only until the
+            // next enumeration or StopDirectInput. Keep native enumeration and managed copying
+            // in the same managed critical section as teardown.
+            lock (DeviceEnumerationLock)
             {
-                _devices = new DeviceInfo[deviceCount];
+                IntPtr ptrDevices = Native.EnumerateDevices(out int deviceCount); // Returns pointer to list of devices and how many are available
 
-                int deviceSize = Marshal.SizeOf(typeof(DeviceInfo)); // Size of each Device entry
-                for (int i = 0; i < deviceCount; i++)
+                if (deviceCount > 0)
                 {
-                    IntPtr pCurrent = ptrDevices + i * deviceSize; // Ptr to the current device
-                    _devices[i] = Marshal.PtrToStructure<DeviceInfo>(pCurrent); // Transform the Ptr into a C# instance of DeviceInfo
+                    DeviceInfo[] devices = new DeviceInfo[deviceCount];
+
+                    int deviceSize = Marshal.SizeOf(typeof(DeviceInfo)); // Size of each Device entry
+                    for (int i = 0; i < deviceCount; i++)
+                    {
+                        IntPtr pCurrent = ptrDevices + i * deviceSize; // Ptr to the current device
+                        devices[i] = Marshal.PtrToStructure<DeviceInfo>(pCurrent); // Transform the Ptr into a C# instance of DeviceInfo
+                    }
+
+                    return devices;
                 }
+
+                return Array.Empty<DeviceInfo>(); // no devices are present
             }
-            else
-            {
-                _devices = Array.Empty<DeviceInfo>(); // empty _devices when no devices are present
-            }
-            return;
         }
 
         public static async Task EnumerateDevicesAsync()
         {
-            Task enumDevicesTask = Task.Run(EnumerateDevices);
-            Task warningTimeout = Task.Delay(1000);
+            if (!DeviceChangeScans.TryCaptureActiveGeneration(out int generation)) return;
+            DeviceInfo[] snapshot = await EnumerateDeviceSnapshotAsync();
+            TryPublishDeviceSnapshot(generation, snapshot);
+        }
 
-            if (warningTimeout == await Task.WhenAny(enumDevicesTask, warningTimeout))
+        private static bool TryPublishDeviceSnapshot(int generation, DeviceInfo[] snapshot)
+        {
+            // A slow enumeration either publishes before StopDirectInput (and is then cleared) or
+            // observes the invalidated generation after Stop and cannot restore stale device data.
+            lock (DirectInputLifecycleLock)
+            {
+                if (!_isInitialized || !DeviceChangeScans.IsActive(generation))
+                {
+                    return false;
+                }
+
+                _devices = snapshot ?? Array.Empty<DeviceInfo>();
+                return true;
+            }
+        }
+
+        private static async Task<DeviceInfo[]> EnumerateDeviceSnapshotAsync()
+        {
+            Task<DeviceInfo[]> enumDevicesTask = Task.Run(EnumerateDeviceSnapshot);
+            Task warningTimeout = Task.Delay(1000);
+            Task completedTask = await Task.WhenAny(enumDevicesTask, warningTimeout);
+
+            if (completedTask == warningTimeout)
             {
                 DebugLog($"Warning EnumerateDevices is taking longer than expected!");
-                await enumDevicesTask; // Continue to wait for EnumerateDevices
             }
+
+            // Always observe completion. This propagates native enumeration failures to the caller,
+            // including failures that occur before the warning timeout completes.
+            return await enumDevicesTask;
         }
 
         /// <summary>
@@ -553,16 +711,124 @@ namespace DirectInputManager
         }
 
         /// <summary>
-        /// Stops DirectInput<br/>
+        /// Stops DirectInput and clears managed device/attachment state.<br/>
+        /// Writer leases that are still active are quarantined until their original owners dispose them,
+        /// preventing a restarted session from granting a competing writer for the same device.<br/>
         /// </summary>
         /// <returns>
         /// True if DirectInput was stopped successfully
         /// </returns>
         public static bool StopDirectInput()
         {
-            int hresult = Native.StopDirectInput();
-            if (hresult != 0) { DebugLog($"StopDirectInput Failed: 0x{hresult:x} {WinErrors.GetSystemMessage(hresult)}"); return false; }
-            return true;
+            lock (DirectInputLifecycleLock)
+            {
+                // Invalidate first so callbacks already queued in a SynchronizationContext or the
+                // fallback queue become harmless even if native teardown takes time or fails.
+                _isInitialized = false;
+                DeviceChangeScans.Deactivate();
+                ODCDebouncer.Cancel();
+                while (PendingMainThreadActions.TryDequeue(out _)) { }
+
+                int hresult;
+                try
+                {
+                    lock (DeviceEnumerationLock)
+                    {
+                        try
+                        {
+                            Native.SetDeviceChangeCallback(null);
+                        }
+                        finally
+                        {
+                            s_deviceChangeCallback = null;
+                        }
+                        hresult = Native.StopDirectInput();
+                    }
+                }
+                finally
+                {
+                    // DeviceEnumerationLock is deliberately released before taking the ownership
+                    // lock in this reset. Native operations may run under ExternalFfbOwnershipLock;
+                    // keeping these lock domains unnested avoids an ownership/native/enumeration cycle.
+                    ResetManagedStateAfterStop();
+                }
+
+                if (hresult != 0) { DebugLog($"StopDirectInput Failed: 0x{hresult:x} {WinErrors.GetSystemMessage(hresult)}"); return false; }
+                return true;
+            }
+        }
+
+        internal static void ResetManagedStateAfterStop()
+        {
+            lock (ExternalFfbOwnershipLock)
+            {
+                ResetManagedCollectionsAfterStop(
+                    ExternalFfbWriterCounts,
+                    RetiredExternalFfbWriterGuids,
+                    DeferredEffectStops,
+                    DeferredDeviceDestroys,
+                    _activeDevices,
+                    out _devices);
+            }
+
+            _mainThreadContext = null;
+            Volatile.Write(ref _mainThreadId, 0);
+        }
+
+        internal static void ResetManagedCollectionsAfterStop(
+            Dictionary<string, int> writerCounts,
+            HashSet<string> retiredWriterGuids,
+            HashSet<string> deferredEffectStops,
+            HashSet<string> deferredDeviceDestroys,
+            Dictionary<string, ActiveDeviceInfo> activeDevices,
+            out DeviceInfo[] devices)
+        {
+            // A force thread can outlive a timed-out shutdown. Keep its count and quarantine
+            // the GUID so a restarted session cannot grant another lease until every pre-stop
+            // owner releases. Deferred native teardown belongs to the stopped session and must
+            // never be replayed against a newly attached device after restart.
+            foreach (KeyValuePair<string, int> writer in writerCounts)
+            {
+                if (writer.Value > 0)
+                {
+                    retiredWriterGuids.Add(writer.Key);
+                }
+            }
+
+            deferredEffectStops.Clear();
+            deferredDeviceDestroys.Clear();
+            activeDevices.Clear();
+            devices = Array.Empty<DeviceInfo>();
+        }
+
+        internal static bool CanAcquireExternalFfbWriterLease(
+            bool isInitialized,
+            string guidInstance,
+            HashSet<string> retiredWriterGuids,
+            HashSet<string> deferredEffectStops,
+            HashSet<string> deferredDeviceDestroys)
+        {
+            return isInitialized &&
+                   !retiredWriterGuids.Contains(guidInstance) &&
+                   !deferredEffectStops.Contains(guidInstance) &&
+                   !deferredDeviceDestroys.Contains(guidInstance);
+        }
+
+        internal static void ReleaseExternalFfbWriterLease(
+            Dictionary<string, int> writerCounts,
+            HashSet<string> retiredWriterGuids,
+            string guidInstance)
+        {
+            if (!writerCounts.TryGetValue(guidInstance, out int count)) return;
+            if (count > 1)
+            {
+                writerCounts[guidInstance] = count - 1;
+            }
+            else
+            {
+                writerCounts.Remove(guidInstance);
+                retiredWriterGuids.Remove(guidInstance);
+            }
         }
 
         /// <summary>
@@ -672,31 +938,87 @@ namespace DirectInputManager
         {
             //DebugLog($"DeviceChange {DBTEvent.ToString()}");
 
-            ODCDebouncer.Debounce(() => { ScanDevicesForChanges(); });
-        }
-
-        private static async void ScanDevicesForChanges()
-        {
-            DeviceInfo[] oldDevices = _devices;                              // Store currently known devices
-            await EnumerateDevicesAsync();                                   // Fetch what devices are available now
-
-            var removedDevices = oldDevices.Except(_devices);
-            var addedDevices = _devices.Except(oldDevices);
-
-            foreach (DeviceInfo device in removedDevices)
-            {                  // Process removed devices
-                if (_activeDevices.TryGetValue(device.guidInstance, out ActiveDeviceInfo ADI))
-                {
-                    ADI.DeviceRemoved(device);                                   // Invoke event listeners for this device
-                }
-                DeviceRemoved(device);                                         // Invoke all event listeners all devices
-                Destroy(device);                                               // If device was connceted remove it gracefully
-                                                                               // DebugLog($"{device.productName} Removed!");
+            if (!DeviceChangeScans.TryCaptureActiveGeneration(out int generation))
+            {
+                return;
             }
 
-            foreach (DeviceInfo device in addedDevices)
-            {                    // Process newly added devices
-                DeviceAdded(device);                                           // Invoke event to broadcast a new device is available
+            // WM_DEVICECHANGE is delivered by a native window-hook thread. Debounce there, then
+            // marshal all Unity/Input System work back to the captured Unity main thread.
+            ODCDebouncer.Debounce(() => DispatchToMainThread(
+                () => StartOrCoalesceDeviceChangeScan(generation)));
+        }
+
+        private static void StartOrCoalesceDeviceChangeScan(int generation)
+        {
+            if (DeviceChangeScans.TryStartOrCoalesce(generation))
+            {
+                ScanDevicesForChanges(generation);
+            }
+        }
+
+        private static async void ScanDevicesForChanges(int generation)
+        {
+            bool restartAfterCompletion = false;
+            try
+            {
+                do
+                {
+                    DeviceInfo[] oldDevices = _devices;                          // Store currently known devices
+                    DeviceInfo[] currentDevices = await EnumerateDeviceSnapshotAsync(); // Continuation returns to Unity's context
+
+                    // Enumeration cannot be cancelled once DirectInput enters the driver. Never
+                    // publish a snapshot or events after StopDirectInput invalidates this generation.
+                    if (!DeviceChangeScans.IsActive(generation))
+                    {
+                        return;
+                    }
+
+                    if (!TryPublishDeviceSnapshot(generation, currentDevices))
+                    {
+                        return;
+                    }
+
+                    DeviceInfo[] removedDevices = oldDevices.Except(currentDevices).ToArray();
+                    DeviceInfo[] addedDevices = currentDevices.Except(oldDevices).ToArray();
+
+                    foreach (DeviceInfo device in removedDevices)
+                    {
+                        if (!DeviceChangeScans.IsActive(generation)) return;
+                        if (_activeDevices.TryGetValue(device.guidInstance, out ActiveDeviceInfo ADI))
+                        {
+                            ADI.DeviceRemoved(device);                               // Invoke event listeners for this device
+                        }
+                        if (!DeviceChangeScans.IsActive(generation)) return;
+                        DeviceRemoved(device);                                      // Invoke all event listeners all devices
+                        if (!DeviceChangeScans.IsActive(generation)) return;
+                        Destroy(device);                                            // If device was connected remove it gracefully
+                    }
+
+                    foreach (DeviceInfo device in addedDevices)
+                    {
+                        if (!DeviceChangeScans.IsActive(generation)) return;
+                        DeviceAdded(device);                                        // Invoke event to broadcast a new device is available
+                    }
+                } while (DeviceChangeScans.TryConsumeRescan(generation));
+            }
+            catch (Exception ex)
+            {
+                if (DeviceChangeScans.IsActive(generation))
+                {
+                    DebugLog($"Device-change scan failed: {ex}");
+                }
+            }
+            finally
+            {
+                // Covers a request arriving after the loop checked for a rescan but before it
+                // marked the current scan complete. The coordinator promotes it atomically.
+                restartAfterCompletion = DeviceChangeScans.CompleteAndRestartIfNeeded(generation);
+            }
+
+            if (restartAfterCompletion)
+            {
+                ScanDevicesForChanges(generation);
             }
         }
 
@@ -1281,6 +1603,133 @@ namespace DirectInputManager
     }
 
     /// <summary>
+    /// Coordinates device-change scans across debounce, asynchronous native enumeration, and
+    /// DirectInput lifecycle changes. At most one scan runs per active generation; additional
+    /// requests are collapsed into one follow-up scan.
+    /// </summary>
+    internal sealed class DeviceChangeScanCoordinator
+    {
+        private readonly object _sync = new object();
+        private int _generation;
+        private bool _active;
+        private bool _scanRunning;
+        private bool _rescanRequested;
+
+        public int Activate()
+        {
+            lock (_sync)
+            {
+                AdvanceGeneration();
+                _active = true;
+                _scanRunning = false;
+                _rescanRequested = false;
+                return _generation;
+            }
+        }
+
+        public void Deactivate()
+        {
+            lock (_sync)
+            {
+                AdvanceGeneration();
+                _active = false;
+                _scanRunning = false;
+                _rescanRequested = false;
+            }
+        }
+
+        public bool TryCaptureActiveGeneration(out int generation)
+        {
+            lock (_sync)
+            {
+                generation = _generation;
+                return _active;
+            }
+        }
+
+        public bool TryStartOrCoalesce(int generation)
+        {
+            lock (_sync)
+            {
+                if (!IsActiveLocked(generation))
+                {
+                    return false;
+                }
+
+                if (_scanRunning)
+                {
+                    _rescanRequested = true;
+                    return false;
+                }
+
+                _scanRunning = true;
+                _rescanRequested = false;
+                return true;
+            }
+        }
+
+        public bool IsActive(int generation)
+        {
+            lock (_sync)
+            {
+                return IsActiveLocked(generation);
+            }
+        }
+
+        public bool TryConsumeRescan(int generation)
+        {
+            lock (_sync)
+            {
+                if (!IsActiveLocked(generation) || !_scanRunning || !_rescanRequested)
+                {
+                    return false;
+                }
+
+                _rescanRequested = false;
+                return true;
+            }
+        }
+
+        public bool CompleteAndRestartIfNeeded(int generation)
+        {
+            lock (_sync)
+            {
+                if (!IsActiveLocked(generation))
+                {
+                    return false;
+                }
+
+                _scanRunning = false;
+                if (!_rescanRequested)
+                {
+                    return false;
+                }
+
+                _rescanRequested = false;
+                _scanRunning = true;
+                return true;
+            }
+        }
+
+        private bool IsActiveLocked(int generation)
+        {
+            return _active && _generation == generation;
+        }
+
+        private void AdvanceGeneration()
+        {
+            unchecked
+            {
+                _generation++;
+                if (_generation == 0)
+                {
+                    _generation = 1;
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Only execute an Action after it hasn't been called for a timeout period <br/>
     /// Setup: private static Debouncer DebouncerName = new Debouncer(300); // 300ms<br/>
     /// Invocation: DebouncerName.Debounce(() => { Console.WriteLine("Executed"); });<br/>
@@ -1291,38 +1740,71 @@ namespace DirectInputManager
 #endif
     public class Debouncer
     {
-        private List<CancellationTokenSource> CancelTokens;
         private readonly int TimeoutMs;
-        private readonly object _lockThis;                    // Use a locking object to prevent the debouncer to trigger again while the func is still running
+        private readonly object _lockThis;
+        private CancellationTokenSource _pending;
 
         public Debouncer(int timeoutMs = 300)
         {
             this.TimeoutMs = timeoutMs;
-            CancelTokens = new List<CancellationTokenSource>();
             _lockThis = new object();
         }
 
         public void Debounce(Action TargetAction)
         {
-            CancelAllTokens();                                                 // Cancel existing Tokens Each invocation
-            var tokenSource = new CancellationTokenSource();                   // Token for this invocation
-            lock (_lockThis) { CancelTokens.Add(tokenSource); }                // Safely add this Token to the list
-            Task.Delay(TimeoutMs, tokenSource.Token).ContinueWith(task =>
-            {    // (Note: All Tasks continue)
-                if (!tokenSource.IsCancellationRequested)
-                {                      // if this is the task that hasn't been canceled
-                    CancelAllTokens();                                             // Clear
-                    CancelTokens = new List<CancellationTokenSource>();            // Empty List
-                    lock (_lockThis) { TargetAction(); }                           // Excute Action
-                }
-            }, TaskScheduler.Default);          // Perform on main thread
+            if (TargetAction == null) throw new ArgumentNullException(nameof(TargetAction));
+
+            var tokenSource = new CancellationTokenSource();
+            CancellationTokenSource previous;
+            lock (_lockThis)
+            {
+                previous = _pending;
+                _pending = tokenSource;
+            }
+
+            previous?.Cancel();
+            _ = ExecuteAfterDelayAsync(tokenSource, TargetAction);
         }
 
-        private void CancelAllTokens()
+        /// <summary>
+        /// Cancels the callback currently waiting for the debounce timeout, if any.
+        /// An action that has already started is not interrupted.
+        /// </summary>
+        public void Cancel()
         {
-            foreach (var token in CancelTokens)
+            CancellationTokenSource pending;
+            lock (_lockThis)
             {
-                if (!token.IsCancellationRequested) { token.Cancel(); }
+                pending = _pending;
+                _pending = null;
+            }
+
+            pending?.Cancel();
+        }
+
+        private async Task ExecuteAfterDelayAsync(CancellationTokenSource tokenSource, Action targetAction)
+        {
+            try
+            {
+                await Task.Delay(TimeoutMs, tokenSource.Token).ConfigureAwait(false);
+                lock (_lockThis)
+                {
+                    if (!ReferenceEquals(_pending, tokenSource) || tokenSource.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    _pending = null;
+                }
+
+                targetAction();
+            }
+            catch (OperationCanceledException)
+            {
+                // A newer event superseded this invocation.
+            }
+            finally
+            {
+                tokenSource.Dispose();
             }
         }
     }

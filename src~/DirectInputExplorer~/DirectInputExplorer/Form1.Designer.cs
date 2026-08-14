@@ -1745,7 +1745,7 @@ namespace DirectInputExplorer
             ButtonDebug.Name = "ButtonDebug";
             ButtonDebug.Size = new System.Drawing.Size(143, 55);
             ButtonDebug.TabIndex = 0;
-            ButtonDebug.Text = "Debug";
+            ButtonDebug.Text = "Diagnostics";
             ButtonDebug.UseVisualStyleBackColor = true;
             ButtonDebug.Click += ButtonDebug_Click;
             // 
