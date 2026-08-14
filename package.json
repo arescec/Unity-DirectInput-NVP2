@@ -8,7 +8,9 @@
   "changelogUrl": "https://github.com/arescec/Unity-DirectInput-NVP2/commits/v1.2.0",
   "licensesUrl": "https://github.com/arescec/Unity-DirectInput-NVP2/blob/v1.2.0/LICENSE",
   "dependencies": {
-    "com.unity.inputsystem": "1.0.2"
+    "com.unity.inputsystem": "1.0.2",
+    "com.unity.ugui": "1.0.0",
+    "com.unity.modules.uielements": "1.0.0"
   },
   "keywords": [
     "direct",
@@ -35,12 +37,12 @@
   "samples": [
     {
       "displayName": "Fundamental Example",
-      "description": "Use this demo to understand how to use the Direct Input API for DirectInput and ForceFeedback Devices using its IMGUI-based UI covering all the features.",
+      "description": "Import this sample, then import its Example.unitypackage. Use exactly one bundled sample per project because the archives share paths. The IMGUI demo covers the DirectInput and force-feedback API.",
       "path": "Samples~/example"
 	},
     {
       "displayName": "Simple UGUI Example",
-      "description": "(Don't import both Examples at once!) Another example demo to learn and actually use this in your projects using a simple key-binding UGUI menu with understanding the key points!",
+      "description": "Import this sample, then import its ugui.unitypackage. Use exactly one bundled sample per project because the archives share paths. The demo provides a simple key-binding UGUI menu.",
       "path": "Samples~/simple"
     }
   ],

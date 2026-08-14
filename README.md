@@ -46,6 +46,8 @@ The package will create a virtual device inside Unity's Input System. This devic
 > Prerequisite: This package requires the use of Unity's new Input System to ensure [com.unity.inputsystem](https://docs.unity3d.com/Packages/com.unity.inputsystem@1.0/manual/QuickStartGuide.html) is installed in the project. Install it via the package manager:
 > `Window -> Package Manager => Input System`, recommended only to activate and use this Input System.
 
+The package declares Unity UI (`com.unity.ugui` 1.0.0) because both bundled examples use UGUI. The examples work with the Built-in Render Pipeline and do not require URP.
+
 ## Installation Options:
 
 ### **Recommended: Unity Package Manager (Git URL)**
@@ -85,6 +87,8 @@ If you prefer manual installation or don't have Git installed:
 ### **After Installation**
 
 Regardless of installation method, **restart Unity** to ensure proper DLL loading and access to the new runtime UI features.
+
+In Package Manager, import exactly one bundled sample. The imported sample folder contains a `.unitypackage`; import that archive to add its scene and scripts, then open the scene under `Assets/Samples/DirectInput/1.2.0/ExampleScene`. Do not import both sample archives into the same project because they intentionally share paths.
 
 > **Note:** Folders ending with `~` are excluded by Unity during import. The Windows ForceFeedback Explorer application is shipped at [`./src~/DirectInputExplorer~/DirectInputExplorer/bin/Release/net8.0-windows10.0.19041.0/`](./src~/DirectInputExplorer~/DirectInputExplorer/bin/Release/net8.0-windows10.0.19041.0/) for advanced device inspection and diagnostics.
 

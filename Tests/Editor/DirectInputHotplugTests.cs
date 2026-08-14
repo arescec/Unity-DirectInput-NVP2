@@ -141,5 +141,14 @@ namespace DirectInputManager.Editor.Tests
 
             Assert.That(callbackCount, Is.Zero);
         }
+
+        [Test]
+        public void EditorInitializationPolicy_SkipsBatchModeOnly()
+        {
+            Assert.That(global::DirectInputEditorInitializationPolicy.ShouldAutoInitialize(true), Is.False,
+                "Batch-mode import/build validation must not initialize or attach DirectInput devices.");
+            Assert.That(global::DirectInputEditorInitializationPolicy.ShouldAutoInitialize(false), Is.True,
+                "Interactive editor auto-initialization must remain unchanged.");
+        }
     }
 }

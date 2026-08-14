@@ -218,6 +218,16 @@ public struct FlatJoyState2State : IInputStateTypeInfo
 // DirectInputDevice - InputSystem Logic
 //////////////////////////////////////////////////////////////
 
+#if UNITY_EDITOR
+internal static class DirectInputEditorInitializationPolicy
+{
+    internal static bool ShouldAutoInitialize(bool isBatchMode)
+    {
+        return !isBatchMode;
+    }
+}
+#endif
+
 #if UNITY_EDITOR && UNITY_STANDALONE_WIN
 [InitializeOnLoad]
 #endif
@@ -231,6 +241,10 @@ public class DirectInputDevice : InputDevice, IInputUpdateCallbackReceiver
 #if UNITY_EDITOR && UNITY_STANDALONE_WIN
     static DirectInputDevice()
     {
+        // Batch-mode import and build validation must never enumerate or attach physical devices.
+        if (!DirectInputEditorInitializationPolicy.ShouldAutoInitialize(Application.isBatchMode))
+            return;
+
         Initialize();                                                                                         // Make sure layouts are ready even when just in the editor
     }
 #endif
