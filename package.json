@@ -1,16 +1,14 @@
 {
   "name": "com.directinput.unity",
-  "displayName": "DirectInput",
-  "version": "1.2.0",
+  "displayName": "DirectInput for NWH Vehicle Physics 2",
+  "version": "1.2.1",
   "unity": "2021.3",
-  "description": "A native Direct Input plugin to expose DirectX Input & ForceFeedback for Unity",
-  "documentationUrl": "https://github.com/arescec/Unity-DirectInput-NVP2/tree/v1.2.0",
-  "changelogUrl": "https://github.com/arescec/Unity-DirectInput-NVP2/commits/v1.2.0",
-  "licensesUrl": "https://github.com/arescec/Unity-DirectInput-NVP2/blob/v1.2.0/LICENSE",
+  "description": "Windows x64 DirectInput and force-feedback libraries for NWH Vehicle Physics 2. Import the Direct Input FFB Sample from the NWH Vehicle Physics 2 package for the vehicle integration and demo scene.",
+  "documentationUrl": "https://github.com/arescec/Unity-DirectInput-NVP2/tree/v1.2.1",
+  "changelogUrl": "https://github.com/arescec/Unity-DirectInput-NVP2/commits/v1.2.1",
+  "licensesUrl": "https://github.com/arescec/Unity-DirectInput-NVP2/blob/v1.2.1/LICENSE",
   "dependencies": {
-    "com.unity.inputsystem": "1.0.2",
-    "com.unity.ugui": "1.0.0",
-    "com.unity.modules.uielements": "1.0.0"
+    "com.unity.inputsystem": "1.0.2"
   },
   "keywords": [
     "direct",
@@ -34,17 +32,5 @@
   "author": {
     "name": "ImDanOush, MrTimcakes"
   },
-  "samples": [
-    {
-      "displayName": "Fundamental Example",
-      "description": "Import this sample, then import its Example.unitypackage. Use exactly one bundled sample per project because the archives share paths. The IMGUI demo covers the DirectInput and force-feedback API.",
-      "path": "Samples~/example"
-	},
-    {
-      "displayName": "Simple UGUI Example",
-      "description": "Import this sample, then import its ugui.unitypackage. Use exactly one bundled sample per project because the archives share paths. The demo provides a simple key-binding UGUI menu.",
-      "path": "Samples~/simple"
-    }
-  ],
   "hideInEditor": false
 }
